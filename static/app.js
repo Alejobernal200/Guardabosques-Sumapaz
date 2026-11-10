@@ -74,10 +74,10 @@ function initMap() {
     maxZoom: 18
   });
 
-  // Capa base CartoDB Dark Matter
-  const darkTiles = L.tileLayer("https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png", {
-    attribution: '&copy; CARTO &copy; NASA FIRMS &middot; Sumapaz',
-    subdomains: "abcd",
+  // Capa base Oscura (Esri Dark Canvas sin restricciones ni API key)
+  const darkTiles = L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}", {
+    attribution: 'Esri Dark Canvas &middot; PNN Sumapaz',
+    maxNativeZoom: 16,
     maxZoom: 19
   });
 

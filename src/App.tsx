@@ -26,9 +26,6 @@ import {
   Wind,
   Copy,
   Check,
-  FileCode,
-  Terminal,
-  FolderArchive,
   CheckCircle2,
   Key,
   ExternalLink,
@@ -40,8 +37,6 @@ import {
   ChevronUp,
   ChevronDown
 } from 'lucide-react';
-import JSZip from 'jszip';
-import { PROJECT_FILES, ProjectFile } from './projectFiles';
 
 // Bounding Box del Páramo de Sumapaz
 const SUMAPAZ_BBOX = {
@@ -112,10 +107,6 @@ export default function App() {
   // Modales
   const [showScienceModal, setShowScienceModal] = useState<boolean>(false);
   const [showReportModal, setShowReportModal] = useState<boolean>(false);
-  const [showExportModal, setShowExportModal] = useState<boolean>(false);
-  const [downloadingZip, setDownloadingZip] = useState<boolean>(false);
-  const [selectedFileIndex, setSelectedFileIndex] = useState<number>(0);
-  const [copyFeedback, setCopyFeedback] = useState<string | null>(null);
 
   // Filtros interactivos
   const [filterSatellite, setFilterSatellite] = useState<string>('ALL');
@@ -202,62 +193,7 @@ export default function App() {
     }
   };
 
-  // Generador de ZIP en memoria con JSZip (100% libre de errores de red)
-  const handleDownloadZipClient = async () => {
-    setDownloadingZip(true);
-    try {
-      const zip = new JSZip();
-      const rootFolder = zip.folder('guardabosques-sumapaz') || zip;
 
-      PROJECT_FILES.forEach(file => {
-        rootFolder.file(file.path, file.content);
-      });
-
-      const zipBlob = await zip.generateAsync({
-        type: 'blob',
-        compression: 'DEFLATE',
-        compressionOptions: { level: 9 },
-        mimeType: 'application/zip'
-      });
-
-      const blobUrl = window.URL.createObjectURL(zipBlob);
-      const downloadLink = document.createElement('a');
-      downloadLink.href = blobUrl;
-      downloadLink.setAttribute('download', 'guardabosques-sumapaz.zip');
-      document.body.appendChild(downloadLink);
-      downloadLink.click();
-      document.body.removeChild(downloadLink);
-      setTimeout(() => window.URL.revokeObjectURL(blobUrl), 2000);
-    } catch (err) {
-      console.error('Error generando ZIP en memoria:', err);
-      // Fallback a enlace estático
-      window.location.href = '/guardabosques-sumapaz.zip';
-    } finally {
-      setDownloadingZip(false);
-    }
-  };
-
-  // Descarga del autoinstalador setup_project.py
-  const handleDownloadSetupScript = () => {
-    const file = PROJECT_FILES.find(f => f.name === 'setup_project.py');
-    if (!file) return;
-    const blob = new Blob([file.content], { type: 'text/x-python;charset=utf-8' });
-    const url = window.URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.setAttribute('download', 'setup_project.py');
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    setTimeout(() => window.URL.revokeObjectURL(url), 2000);
-  };
-
-  // Copiar al portapapeles con confirmación visual
-  const handleCopyText = (text: string, label: string) => {
-    navigator.clipboard.writeText(text);
-    setCopyFeedback(label);
-    setTimeout(() => setCopyFeedback(null), 2500);
-  };
 
   // Guardar o eliminar clave de NASA FIRMS
   const handleSaveNasaKey = (key: string) => {
@@ -609,9 +545,9 @@ export default function App() {
       maxZoom: 18
     });
 
-    const darkLayer = L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
-      attribution: '&copy; CARTO &copy; OpenStreetMap',
-      subdomains: 'abcd',
+    const darkLayer = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}', {
+      attribution: 'Esri Dark Canvas &mdash; PNN Sumapaz',
+      maxNativeZoom: 16,
       maxZoom: 19
     });
 
@@ -1030,15 +966,6 @@ export default function App() {
             </button>
           )}
 
-          <button
-            onClick={() => setShowExportModal(true)}
-            className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-emerald-950/80 hover:bg-emerald-900 text-emerald-300 border border-emerald-700/60 transition-colors whitespace-nowrap shadow-sm"
-            title="Descargar código fuente en .ZIP garantizado, autoinstalador Python o ver archivos"
-          >
-            <FolderArchive className="w-3.5 h-3.5 text-emerald-400" />
-            <span className="hidden sm:inline">Descargar Proyecto (.zip)</span>
-            <span className="sm:hidden">.ZIP</span>
-          </button>
 
           <button
             onClick={() => setShowScienceModal(true)}
@@ -1393,15 +1320,6 @@ export default function App() {
           
           {/* Grupo de Botones de Acción del Pie de Página */}
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              onClick={handleDownloadZipClient}
-              disabled={downloadingZip}
-              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm transition-all active:scale-95 disabled:opacity-50"
-              title="Descargar proyecto completo en archivo .ZIP sin errores"
-            >
-              <FolderArchive className="w-3.5 h-3.5 text-white" />
-              <span>{downloadingZip ? 'Comprimiendo...' : 'Descargar Proyecto (.ZIP)'}</span>
-            </button>
 
             <button
               onClick={() => setShowReportModal(true)}
@@ -1804,202 +1722,7 @@ export default function App() {
         </div>
       )}
 
-      {/* ===================================================================== */}
-      {/* MODAL 3: DESCARGA Y EXPORTACIÓN DEL PROYECTO (100% GARANTIZADO)        */}
-      {/* ===================================================================== */}
-      {showExportModal && (
-        <div className="fixed inset-0 z-[9999] flex items-center justify-center p-3 sm:p-4 bg-slate-950/90 backdrop-blur-md overflow-y-auto">
-          <div className="bg-slate-900 border border-slate-700/80 rounded-2xl max-w-4xl w-full max-h-[92vh] flex flex-col shadow-2xl overflow-hidden text-slate-100">
-            
-            {/* Modal Header */}
-            <div className="p-4 border-b border-slate-800 flex items-center justify-between bg-slate-900">
-              <div className="flex items-center gap-3">
-                <div className="w-9 h-9 rounded-xl bg-emerald-950 border border-emerald-600/70 flex items-center justify-center text-emerald-400 font-bold">
-                  <FolderArchive className="w-5 h-5" />
-                </div>
-                <div>
-                  <h3 className="text-base font-bold text-white flex items-center gap-2">
-                    Descargar Proyecto Completo
-                    <span className="text-[11px] font-normal text-emerald-400 bg-emerald-950/60 border border-emerald-600/40 px-2 py-0.5 rounded">
-                      Sin dependencias corruptas
-                    </span>
-                  </h3>
-                  <p className="text-xs text-slate-400">
-                    Opciones de descarga directa generadas en tu navegador para garantizar compatibilidad con WinRAR, 7-Zip, macOS y Linux
-                  </p>
-                </div>
-              </div>
-              <button
-                onClick={() => setShowExportModal(false)}
-                className="text-slate-400 hover:text-white p-1.5 rounded-lg hover:bg-slate-800 transition-colors"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
 
-            {/* Modal Body */}
-            <div className="p-5 overflow-y-auto space-y-6 text-xs text-slate-300">
-              
-              {/* Opciones Principales de Descarga */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                
-                {/* Tarjeta A: Generador ZIP en memoria (JSZip) */}
-                <div className="p-4 rounded-xl bg-slate-950 border border-emerald-700/50 flex flex-col justify-between space-y-3 shadow-sm">
-                  <div className="space-y-1.5">
-                    <div className="flex items-center gap-2 text-emerald-400 font-bold text-sm">
-                      <Download className="w-4 h-4" />
-                      <span>Opción 1: Archivo ZIP (Generado en Navegador)</span>
-                    </div>
-                    <p className="text-slate-400 text-xs leading-relaxed">
-                      Genera el archivo <strong className="text-slate-200 font-mono">guardabosques-sumapaz.zip</strong> en la memoria de tu navegador usando JSZip. Al generarse directamente en el cliente, <strong>elimina cualquier truncamiento o daño por descarga de red</strong>.
-                    </p>
-                    <div className="text-[11px] text-slate-400 font-mono">
-                      ✓ 17 archivos empaquetados · Formato estándar ZIP DEFLATE
-                    </div>
-                  </div>
-
-                  <div className="pt-2 flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
-                    <button
-                      onClick={handleDownloadZipClient}
-                      disabled={downloadingZip}
-                      className="flex-1 flex items-center justify-center gap-2 px-4 py-2 text-xs font-bold rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white transition-all shadow"
-                    >
-                      {downloadingZip ? (
-                        <>
-                          <RefreshCw className="w-4 h-4 animate-spin" />
-                          <span>Comprimiendo en memoria...</span>
-                        </>
-                      ) : (
-                        <>
-                          <Download className="w-4 h-4" />
-                          <span>Descargar .ZIP Ahora</span>
-                        </>
-                      )}
-                    </button>
-
-                    <a
-                      href="/guardabosques-sumapaz.zip"
-                      download="guardabosques-sumapaz.zip"
-                      className="px-3 py-2 text-xs font-medium text-center text-slate-400 hover:text-slate-200 border border-slate-800 rounded-lg transition-colors"
-                      title="Descarga directa estática alternativa"
-                    >
-                      Enlace Estático
-                    </a>
-                  </div>
-                </div>
-
-                {/* Tarjeta B: Autoinstalador Python (100% infalible) */}
-                <div className="p-4 rounded-xl bg-slate-950 border border-cyan-800/60 flex flex-col justify-between space-y-3 shadow-sm">
-                  <div className="space-y-1.5">
-                    <div className="flex items-center gap-2 text-cyan-400 font-bold text-sm">
-                      <Terminal className="w-4 h-4" />
-                      <span>Opción 2: Autoinstalador Python (`setup_project.py`)</span>
-                    </div>
-                    <p className="text-slate-400 text-xs leading-relaxed">
-                      Si tu explorador o descompresor de Windows/macOS presenta errores de descompresión, descarga este script único y ejecútalo con Python. <strong>Crea automáticamente todos los archivos y carpetas en 1 segundo</strong> sin necesidad de ningún programa externo.
-                    </p>
-                    <div className="bg-slate-900 p-2 rounded border border-slate-800 font-mono text-[11px] text-slate-300 flex items-center justify-between">
-                      <code>python setup_project.py</code>
-                      <button
-                        onClick={() => handleCopyText('python setup_project.py', 'cmd')}
-                        className="text-cyan-400 hover:text-cyan-300 ml-2 text-[10px]"
-                      >
-                        {copyFeedback === 'cmd' ? '¡Copiado!' : 'Copiar'}
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="pt-2">
-                    <button
-                      onClick={handleDownloadSetupScript}
-                      className="w-full flex items-center justify-center gap-2 px-4 py-2 text-xs font-bold rounded-lg bg-cyan-700 hover:bg-cyan-600 text-white transition-all shadow"
-                    >
-                      <Download className="w-4 h-4" />
-                      <span>Descargar setup_project.py (Script)</span>
-                    </button>
-                  </div>
-                </div>
-
-              </div>
-
-              {/* Visor de Código y Copia Individual */}
-              <div className="p-4 rounded-xl bg-slate-950 border border-slate-800 space-y-3">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-800 pb-3">
-                  <div>
-                    <h4 className="font-bold text-slate-200 text-xs uppercase tracking-wider flex items-center gap-2">
-                      <FileCode className="w-4 h-4 text-amber-400" />
-                      <span>Opción 3: Visor de Archivos y Copiado en 1 Clic</span>
-                    </h4>
-                    <p className="text-slate-400 text-[11px]">
-                      Puedes inspeccionar o copiar manualmente cualquier archivo del proyecto:
-                    </p>
-                  </div>
-
-                  <button
-                    onClick={() => handleCopyText(PROJECT_FILES[selectedFileIndex].content, 'file')}
-                    className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 transition-colors shadow-sm shrink-0"
-                  >
-                    {copyFeedback === 'file' ? (
-                      <>
-                        <Check className="w-3.5 h-3.5" />
-                        <span>¡Código Copiado!</span>
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="w-3.5 h-3.5" />
-                        <span>Copiar {PROJECT_FILES[selectedFileIndex].name}</span>
-                      </>
-                    )}
-                  </button>
-                </div>
-
-                {/* Selector de Archivos (Pestañas horizontales scrolleables) */}
-                <div className="flex items-center gap-1.5 overflow-x-auto pb-2 scrollbar-thin">
-                  {PROJECT_FILES.map((file, idx) => (
-                    <button
-                      key={file.path}
-                      onClick={() => setSelectedFileIndex(idx)}
-                      className={`px-2.5 py-1 text-[11px] font-mono rounded-md whitespace-nowrap transition-colors border ${
-                        selectedFileIndex === idx
-                          ? 'bg-slate-800 text-cyan-300 border-cyan-500 shadow-sm'
-                          : 'bg-slate-900/60 text-slate-400 border-slate-800 hover:text-slate-200'
-                      }`}
-                    >
-                      {file.name}
-                    </button>
-                  ))}
-                </div>
-
-                {/* Caja de Código */}
-                <div className="relative rounded-lg border border-slate-800 bg-slate-900/90 overflow-hidden">
-                  <div className="p-2 border-b border-slate-800/80 bg-slate-950/80 flex items-center justify-between text-[11px] text-slate-400 font-mono">
-                    <span>{PROJECT_FILES[selectedFileIndex].path}</span>
-                    <span>{PROJECT_FILES[selectedFileIndex].content.split('\n').length} líneas</span>
-                  </div>
-                  <pre className="p-3 max-h-56 overflow-y-auto text-[11px] font-mono text-slate-300 leading-relaxed select-all">
-                    {PROJECT_FILES[selectedFileIndex].content}
-                  </pre>
-                </div>
-              </div>
-
-            </div>
-
-            {/* Modal Footer */}
-            <div className="p-4 border-t border-slate-800 bg-slate-900 flex items-center justify-between">
-              <span className="text-[11px] text-slate-400">
-                Páramo de Sumapaz · Código Libre y Autónomo
-              </span>
-              <button
-                onClick={() => setShowExportModal(false)}
-                className="px-4 py-2 text-xs font-semibold rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 transition-colors"
-              >
-                Cerrar Ventana
-              </button>
-            </div>
-
-          </div>
-        </div>
-      )}
 
       {/* ===================================================================== */}
       {/* MODAL: Configuración de Clave NASA FIRMS API (Datos en Tiempo Real)   */}
@@ -2270,19 +1993,7 @@ export default function App() {
                     </div>
                   </button>
 
-                  <button
-                    onClick={() => {
-                      setShowMobileToolsModal(false);
-                      setShowExportModal(true);
-                    }}
-                    className="flex items-center gap-3 p-3 rounded-xl bg-emerald-950/80 hover:bg-emerald-900 text-emerald-300 border border-emerald-700/60 transition-all text-left active:scale-98"
-                  >
-                    <FolderArchive className="w-5 h-5 text-emerald-400 shrink-0" />
-                    <div>
-                      <div className="text-xs font-bold">Descargar Proyecto (.zip)</div>
-                      <div className="text-[10px] text-emerald-400/80 font-normal">Código fuente completo y scripts</div>
-                    </div>
-                  </button>
+
 
                   <button
                     onClick={() => {
