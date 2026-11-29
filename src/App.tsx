@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useEffect, useState, useRef, useMemo } from 'react';
+import React, { useEffect, useState, useRef, useMemo, useCallback } from 'react';
 import L from 'leaflet';
 import {
   Flame,
@@ -35,7 +35,11 @@ import {
   Menu,
   SlidersHorizontal,
   ChevronUp,
-  ChevronDown
+  ChevronDown,
+  Terminal,
+  Trash2,
+  Clock,
+  Filter
 } from 'lucide-react';
 
 // Bounding Box del Páramo de Sumapaz
@@ -48,6 +52,20 @@ const SUMAPAZ_BBOX = {
   centerLon: -74.20,
   defaultZoom: 10
 };
+
+type TimeWindowHours = 12 | 24 | 36 | 72;
+const TIME_WINDOWS: TimeWindowHours[] = [12, 24, 36, 72];
+
+type LogLevel = 'INFO' | 'TELEMETRY' | 'DETECTION' | 'WARN' | 'ERROR';
+
+interface SystemLog {
+  id: string;
+  timestamp: string;
+  level: LogLevel;
+  source: string;
+  message: string;
+  details?: string;
+}
 
 // Sectores biogeográficos de referencia en Sumapaz
 const SUMAPAZ_SECTORS = [
@@ -69,6 +87,7 @@ interface ThermalAnomaly {
   bright_ti4: number; // Brightness Temp in Kelvin (Band I-4 at 3.9 µm)
   acq_date: string;
   acq_time: string;
+  hours_ago?: number;
   confidence: string;
   satellite: string;
   sector: string;
@@ -88,7 +107,7 @@ function decimalToDMS(deg: number, isLat: boolean): string {
 }
 
 export default function App() {
-  const [hours, setHours] = useState<24 | 48 | 72>(24);
+  const [hours, setHours] = useState<TimeWindowHours>(24);
   const [anomalies, setAnomalies] = useState<ThermalAnomaly[]>([]);
   const [selectedAnomaly, setSelectedAnomaly] = useState<ThermalAnomaly | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
@@ -104,9 +123,36 @@ export default function App() {
   const [lastSweepTime, setLastSweepTime] = useState<string>('');
   const [sweepSeed, setSweepSeed] = useState<number>(() => Math.floor(Date.now() / (1000 * 60 * 15)));
   
-  // Modales
+  // Modales y Vistas de Logs
   const [showScienceModal, setShowScienceModal] = useState<boolean>(false);
   const [showReportModal, setShowReportModal] = useState<boolean>(false);
+  const [showLogsModal, setShowLogsModal] = useState<boolean>(false);
+  const [sidebarView, setSidebarView] = useState<'anomalies' | 'logs'>('anomalies');
+  const [logs, setLogs] = useState<SystemLog[]>(() => [
+    {
+      id: `log-init-${Date.now()}`,
+      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+      level: 'INFO',
+      source: 'SISTEMA',
+      message: 'Consola Guardabosques Sumapaz inicializada.',
+      details: `BBox activo: [${SUMAPAZ_BBOX.south}°N..${SUMAPAZ_BBOX.north}°N, ${SUMAPAZ_BBOX.west}°W..${SUMAPAZ_BBOX.east}°W]`
+    }
+  ]);
+  const [logFilter, setLogFilter] = useState<'ALL' | 'DETECTION' | 'SYSTEM' | 'WARN'>('ALL');
+  const [logSearch, setLogSearch] = useState<string>('');
+  const [logsCopied, setLogsCopied] = useState<boolean>(false);
+
+  const addLog = useCallback((level: LogLevel, source: string, message: string, details?: string) => {
+    const entry: SystemLog = {
+      id: `log-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+      level,
+      source,
+      message,
+      details
+    };
+    setLogs(prev => [entry, ...prev].slice(0, 250));
+  }, []);
 
   // Filtros interactivos
   const [filterSatellite, setFilterSatellite] = useState<string>('ALL');
@@ -202,19 +248,21 @@ export default function App() {
       localStorage.removeItem('guardabosques_nasa_key');
       setNasaFirmsKey('');
       setKeyFeedback('Clave eliminada. Modo simulación dinámico activo.');
+      addLog('INFO', 'CONFIG', 'MAP_KEY de NASA FIRMS eliminada. Modo simulación dinámica activado.');
       setTimeout(() => {
         setShowNasaKeyModal(false);
-        loadData(hours, Date.now());
-      }, 1000);
+        setSweepSeed(Date.now());
+      }, 900);
       return;
     }
     localStorage.setItem('guardabosques_nasa_key', cleanKey);
     setNasaFirmsKey(cleanKey);
     setKeyFeedback('Clave guardada. Conectando con satélites NASA FIRMS...');
+    addLog('INFO', 'CONFIG', 'Nueva MAP_KEY de NASA FIRMS guardada localmente.', 'Iniciando sincronización satelital en vivo.');
     setTimeout(() => {
       setShowNasaKeyModal(false);
-      loadData(hours, Date.now());
-    }, 1000);
+      setSweepSeed(Date.now());
+    }, 900);
   };
 
   // Referencias de Leaflet
@@ -223,20 +271,24 @@ export default function App() {
   const markersLayerRef = useRef<L.LayerGroup | null>(null);
   const bboxLayerRef = useRef<L.Polygon | null>(null);
 
-  // Consulta directa a la API de NASA FIRMS (con soporte CORS y fallback proxy)
+  // Consulta directa a la API de NASA FIRMS (con soporte CORS, filtro horario estricto 12/24/36/72h y logs)
   const fetchNasaFirmsLive = async (key: string, h: number): Promise<ThermalAnomaly[] | null> => {
     const days = Math.max(1, Math.min(10, Math.ceil(h / 24)));
     const bbox = `${SUMAPAZ_BBOX.west},${SUMAPAZ_BBOX.south},${SUMAPAZ_BBOX.east},${SUMAPAZ_BBOX.north}`;
     const firmsUrl = `https://firms.modaps.eosdis.nasa.gov/api/area/csv/${encodeURIComponent(key.trim())}/VIIRS_SNPP_NRT/${bbox}/${days}`;
+
+    addLog('TELEMETRY', 'NASA FIRMS', `Consultando API VIIRS_SNPP_NRT para últimas ${h}h (${days} día${days > 1 ? 's' : ''})...`);
     
     let csvText: string | null = null;
     try {
       const res = await fetch(firmsUrl);
       if (res.ok) {
         csvText = await res.text();
+      } else {
+        addLog('WARN', 'NASA FIRMS', `Respuesta HTTP ${res.status} desde servidor directo NASA.`);
       }
     } catch {
-      // Fallback a proxy CORS transparente para evitar bloqueo de navegador en GitHub Pages
+      addLog('WARN', 'RED', 'Bloqueo CORS o red en consulta directa. Reintentando vía proxy seguro...');
       try {
         const proxyUrl = `https://api.allorigins.win/raw?url=${encodeURIComponent(firmsUrl)}`;
         const pRes = await fetch(proxyUrl);
@@ -245,6 +297,7 @@ export default function App() {
         }
       } catch (err) {
         console.warn('Fallo de red al consultar API de NASA:', err);
+        addLog('ERROR', 'NASA FIRMS', 'Fallo de red al consultar NASA FIRMS vía proxy.', String(err));
       }
     }
 
@@ -252,20 +305,22 @@ export default function App() {
 
     if (csvText.toLowerCase().includes('invalid map key') || csvText.toLowerCase().includes('error')) {
       console.warn('NASA FIRMS API Key inválida');
+      addLog('ERROR', 'NASA FIRMS', 'MAP_KEY inválida o rechazada por NASA FIRMS.', csvText.slice(0, 140));
       return null;
     }
 
     if (!csvText.toLowerCase().includes('latitude')) {
+      addLog('WARN', 'NASA FIRMS', 'Respuesta inesperada del servicio CSV de NASA FIRMS.');
       return null;
     }
 
     const lines = csvText.trim().split('\n');
     if (lines.length <= 1) {
-      // Cabecera sin registros = 0 anomalías reportadas por satélite en Sumapaz
+      addLog('TELEMETRY', 'NASA FIRMS', `0 anomalías reportadas dentro de Sumapaz en últimas ${h}h.`);
       return [];
     }
 
-    const headers = lines[0].split(',').map(h => h.trim().toLowerCase());
+    const headers = lines[0].split(',').map(col => col.trim().toLowerCase());
     const latIdx = headers.indexOf('latitude');
     const lonIdx = headers.indexOf('longitude');
     const frpIdx = headers.indexOf('frp');
@@ -276,6 +331,7 @@ export default function App() {
 
     if (latIdx === -1 || lonIdx === -1) return null;
 
+    const nowMs = Date.now();
     const parsed: ThermalAnomaly[] = [];
     for (let i = 1; i < lines.length; i++) {
       const row = lines[i].split(',').map(c => c.trim());
@@ -293,6 +349,20 @@ export default function App() {
       const acqDate = dateIdx !== -1 ? row[dateIdx] : new Date().toISOString().substring(0, 10);
       const acqTime = timeIdx !== -1 ? row[timeIdx] : '1200';
       const conf = confIdx !== -1 ? row[confIdx] : 'nominal';
+
+      // Filtro horario exacto (12h / 24h / 36h / 72h) usando marca temporal UTC
+      let hoursAgo: number | undefined;
+      const dateParts = acqDate.split('-').map(Number);
+      const cleanTime = acqTime.replace(/\D/g, '').padStart(4, '0');
+      const hh = parseInt(cleanTime.slice(0, 2), 10);
+      const mm = parseInt(cleanTime.slice(2, 4), 10);
+      if (dateParts.length === 3 && !isNaN(hh) && !isNaN(mm)) {
+        const acqUtcMs = Date.UTC(dateParts[0], dateParts[1] - 1, dateParts[2], hh, mm);
+        hoursAgo = Math.max(0, +((nowMs - acqUtcMs) / 3600000).toFixed(2));
+        if (hoursAgo > h) {
+          continue;
+        }
+      }
 
       // Identificar microcuenca más cercana
       let closestSector = SUMAPAZ_SECTORS[0].name;
@@ -315,7 +385,8 @@ export default function App() {
         frp: +frpVal.toFixed(1),
         bright_ti4: +brightVal.toFixed(1),
         acq_date: acqDate,
-        acq_time: acqTime,
+        acq_time: cleanTime,
+        hours_ago: hoursAgo,
         confidence: conf,
         satellite: 'VIIRS-SNPP (NASA)',
         sector: closestSector,
@@ -328,7 +399,7 @@ export default function App() {
     return parsed;
   };
 
-  // Generador de telemetría dinámica calibrada por fecha y hora real del día
+  // Generador de telemetría dinámica calibrada en bandas reales (0-12h, 12-24h, 24-36h, 36-72h)
   function generateClientAnomalies(h: number, seed: number): ThermalAnomaly[] {
     const items: ThermalAnomaly[] = [];
     const now = new Date();
@@ -338,68 +409,100 @@ export default function App() {
       return x - Math.floor(x);
     };
 
-    // Cantidad variable y realista según la ventana horaria y la semilla del día
-    const baseCount = h >= 72 ? 14 : h >= 48 ? 10 : 6;
-    const variance = Math.floor(pseudoRand(seed * 11.3) * 5) - 2;
-    const count = Math.max(3, baseCount + variance);
+    // Bandas cronológicas consistentes para que 12h < 24h < 36h < 72h siempre sea coherente
+    const bands: Array<{ minH: number; maxH: number; count: number }> = [
+      { minH: 0.25, maxH: 11.6, count: 4 + Math.floor(pseudoRand(seed * 3.7) * 2) },   // Últimas 12h
+      { minH: 12.4, maxH: 23.6, count: 3 + Math.floor(pseudoRand(seed * 5.1) * 2) },   // 12h - 24h
+      { minH: 24.4, maxH: 35.6, count: 3 + Math.floor(pseudoRand(seed * 7.3) * 2) },   // 24h - 36h
+      { minH: 36.4, maxH: 71.5, count: 4 + Math.floor(pseudoRand(seed * 9.9) * 3) }    // 36h - 72h
+    ];
 
-    for (let i = 1; i <= count; i++) {
-      const spotSeed = seed * 43 + i * 59;
-      const sectorIdx = Math.floor(pseudoRand(spotSeed * 1.7) * SUMAPAZ_SECTORS.length);
-      const sec = SUMAPAZ_SECTORS[sectorIdx];
+    let spotIdx = 0;
+    for (const band of bands) {
+      for (let k = 0; k < band.count; k++) {
+        spotIdx += 1;
+        const spotSeed = seed * 43 + spotIdx * 59;
+        const sectorIdx = Math.floor(pseudoRand(spotSeed * 1.7) * SUMAPAZ_SECTORS.length);
+        const sec = SUMAPAZ_SECTORS[sectorIdx];
 
-      // FRP con distribución de potencia térmica natural
-      let frp: number;
-      const roll = pseudoRand(spotSeed * 2.3);
-      if (i === 1 && roll > 0.45) {
-        frp = +(52 + pseudoRand(spotSeed * 3.1) * 48).toFixed(1); // 52 - 100 MW (Alerta Alta)
-      } else if (i === 2 || roll > 0.72) {
-        frp = +(18 + pseudoRand(spotSeed * 4.3) * 31).toFixed(1); // 18 - 49 MW (Alerta Media)
-      } else {
-        frp = +(2.8 + pseudoRand(spotSeed * 5.9) * 15.2).toFixed(1); // 2.8 - 18 MW (Bajo)
+        const hoursAgo = +(band.minH + pseudoRand(spotSeed * 7.1) * (band.maxH - band.minH)).toFixed(2);
+        if (hoursAgo > h) continue;
+
+        // FRP con distribución de potencia térmica natural
+        let frp: number;
+        const roll = pseudoRand(spotSeed * 2.3);
+        if ((spotIdx === 1 || spotIdx === 6 || spotIdx === 11) && roll > 0.35) {
+          frp = +(52 + pseudoRand(spotSeed * 3.1) * 48).toFixed(1); // 52 - 100 MW (Alerta Alta)
+        } else if (k === 0 || roll > 0.65) {
+          frp = +(15 + pseudoRand(spotSeed * 4.3) * 34).toFixed(1); // 15 - 49 MW (Alerta Media)
+        } else {
+          frp = +(2.6 + pseudoRand(spotSeed * 5.9) * 10.5).toFixed(1); // 2.6 - 13.1 MW (Bajo / Media)
+        }
+
+        const bright_ti4 = +(302 + (frp * 0.68) + (pseudoRand(spotSeed * 6.7) * 10)).toFixed(1);
+        const risk: 'BAJO' | 'MEDIO' | 'ALTO' = frp >= 50 ? 'ALTO' : frp >= 10 ? 'MEDIO' : 'BAJO';
+
+        const spotDate = new Date(now.getTime() - hoursAgo * 3600000);
+        const stefanFlux = +(0.95 * 5.670374e-8 * Math.pow(bright_ti4, 4) / 1000).toFixed(2);
+
+        const latOffset = (pseudoRand(spotSeed * 8.3) - 0.5) * 0.065;
+        const lonOffset = (pseudoRand(spotSeed * 9.7) - 0.5) * 0.075;
+        const lat = Math.max(SUMAPAZ_BBOX.south + 0.03, Math.min(SUMAPAZ_BBOX.north - 0.03, sec.lat + latOffset));
+        const lon = Math.max(SUMAPAZ_BBOX.west + 0.03, Math.min(SUMAPAZ_BBOX.east - 0.03, sec.lon + lonOffset));
+
+        const satTypes = ['VIIRS-NOAA20', 'VIIRS-SNPP', 'MODIS-Terra', 'MODIS-Aqua', 'VIIRS-NOAA21'];
+        const sat = satTypes[Math.floor(pseudoRand(spotSeed * 10.1) * satTypes.length)];
+
+        const isoStr = spotDate.toISOString();
+        const hourStr = isoStr.substring(11, 13);
+        const minStr = isoStr.substring(14, 16);
+
+        items.push({
+          id: `SUMA-${spotDate.getUTCMonth() + 1}${spotDate.getUTCDate()}-${spotIdx.toString().padStart(3, '0')}`,
+          latitude: +lat.toFixed(4),
+          longitude: +lon.toFixed(4),
+          frp,
+          bright_ti4,
+          acq_date: isoStr.substring(0, 10),
+          acq_time: `${hourStr}${minStr}`,
+          hours_ago: hoursAgo,
+          confidence: frp >= 50 ? 'high' : frp >= 10 ? 'nominal' : 'low',
+          satellite: sat,
+          sector: sec.name,
+          risk_level: risk,
+          stefan_boltzmann_flux: stefanFlux
+        });
       }
-
-      const bright_ti4 = +(302 + (frp * 0.68) + (pseudoRand(spotSeed * 6.7) * 10)).toFixed(1);
-      const risk: 'BAJO' | 'MEDIO' | 'ALTO' = frp >= 50 ? 'ALTO' : frp >= 10 ? 'MEDIO' : 'BAJO';
-
-      // Horas transcurridas dinámicas respecto al momento actual
-      const hoursAgo = +(pseudoRand(spotSeed * 7.1) * (h - 0.2) + 0.15).toFixed(2);
-      const spotDate = new Date(now.getTime() - hoursAgo * 3600000);
-
-      // Flujo de Stefan-Boltzmann: E = ε · σ · T^4
-      const stefanFlux = +(0.95 * 5.670374e-8 * Math.pow(bright_ti4, 4) / 1000).toFixed(2);
-
-      // Dispersión sutil y realista en los valles del páramo
-      const latOffset = (pseudoRand(spotSeed * 8.3) - 0.5) * 0.065;
-      const lonOffset = (pseudoRand(spotSeed * 9.7) - 0.5) * 0.075;
-      const lat = Math.max(SUMAPAZ_BBOX.south + 0.03, Math.min(SUMAPAZ_BBOX.north - 0.03, sec.lat + latOffset));
-      const lon = Math.max(SUMAPAZ_BBOX.west + 0.03, Math.min(SUMAPAZ_BBOX.east - 0.03, sec.lon + lonOffset));
-
-      const satTypes = ['VIIRS-NOAA20', 'VIIRS-SNPP', 'MODIS-Terra', 'MODIS-Aqua', 'VIIRS-NOAA21'];
-      const sat = satTypes[Math.floor(pseudoRand(spotSeed * 10.1) * satTypes.length)];
-
-      const hourStr = String(spotDate.getHours()).padStart(2, '0');
-      const minStr = String(spotDate.getMinutes()).padStart(2, '0');
-
-      items.push({
-        id: `SUMA-${spotDate.getMonth() + 1}${spotDate.getDate()}-${i.toString().padStart(3, '0')}`,
-        latitude: +lat.toFixed(4),
-        longitude: +lon.toFixed(4),
-        frp,
-        bright_ti4,
-        acq_date: spotDate.toISOString().substring(0, 10),
-        acq_time: `${hourStr}${minStr}`,
-        confidence: frp >= 50 ? 'high' : frp >= 10 ? 'nominal' : 'low',
-        satellite: sat,
-        sector: sec.name,
-        risk_level: risk,
-        stefan_boltzmann_flux: stefanFlux
-      });
     }
 
     items.sort((a, b) => b.frp - a.frp);
     return items;
   }
+
+  // Registrar detecciones clave en el visor de logs
+  const logSweepDetections = (list: ThermalAnomaly[], selectedHours: number, sourceLabel: string) => {
+    const highCount = list.filter(a => a.risk_level === 'ALTO').length;
+    const medCount = list.filter(a => a.risk_level === 'MEDIO').length;
+    const maxFrpVal = list.reduce((m, a) => Math.max(m, a.frp), 0);
+
+    addLog(
+      highCount > 0 ? 'WARN' : 'TELEMETRY',
+      'BARRIDO',
+      `Barrido completado (${selectedHours}h): ${list.length} anomalías (${highCount} críticas, ${medCount} medias).`,
+      `Fuente: ${sourceLabel} | FRP Máx: ${maxFrpVal.toFixed(1)} MW`
+    );
+
+    const principals = list.filter(a => a.frp >= 10).slice(0, 5);
+    principals.forEach(item => {
+      const tempC = (item.bright_ti4 - 273.15).toFixed(1);
+      addLog(
+        'DETECTION',
+        item.satellite,
+        `${item.id} · ${item.sector} (${item.frp} MW · ${item.risk_level})`,
+        `Temp: ${tempC}°C (${item.bright_ti4} K) · ${item.acq_date} ${item.acq_time}Z · GPS: ${item.latitude.toFixed(4)}, ${item.longitude.toFixed(4)}`
+      );
+    });
+  };
 
   // Carga inteligente de anomalías térmicas (NASA Real > Backend > Simulación Dinámica)
   const loadData = async (selectedHours: number, customSeed?: number) => {
@@ -407,6 +510,7 @@ export default function App() {
     const activeSeed = customSeed !== undefined ? customSeed : sweepSeed;
     const nowTimeStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
     setLastSweepTime(nowTimeStr);
+    addLog('INFO', 'TELEMETRÍA', `Iniciando barrido satelital para ventana de últimas ${selectedHours} horas...`);
 
     try {
       // 1. Probar primero si hay una clave de NASA FIRMS configurada
@@ -414,7 +518,9 @@ export default function App() {
         const liveFirms = await fetchNasaFirmsLive(nasaFirmsKey, selectedHours);
         if (liveFirms !== null) {
           setAnomalies(liveFirms);
-          setDataSource(`NASA FIRMS Satelital NRT (${liveFirms.length} focos detectados)`);
+          const label = `NASA FIRMS Satelital NRT (${liveFirms.length} focos detectados)`;
+          setDataSource(label);
+          logSweepDetections(liveFirms, selectedHours, label);
           return;
         }
       }
@@ -422,11 +528,16 @@ export default function App() {
       // 2. Si no, probar si el backend local Python está activo
       const res = await fetch(`/api/thermal-anomalies?hours=${selectedHours}`);
       if (res.ok) {
-        const data = await res.json();
-        if (data.anomalies && Array.isArray(data.anomalies)) {
-          setAnomalies(data.anomalies);
-          setDataSource(data.data_source || 'NASA FIRMS NRT');
-          return;
+        const contentType = res.headers.get('content-type') || '';
+        if (contentType.includes('application/json')) {
+          const data = await res.json();
+          if (data.anomalies && Array.isArray(data.anomalies)) {
+            setAnomalies(data.anomalies);
+            const label = data.data_source || 'NASA FIRMS NRT';
+            setDataSource(label);
+            logSweepDetections(data.anomalies, selectedHours, label);
+            return;
+          }
         }
       }
       throw new Error('Modo dinámico autónomo');
@@ -435,7 +546,9 @@ export default function App() {
       const generated = generateClientAnomalies(selectedHours, activeSeed);
       setAnomalies(generated);
       const isToday = new Date().toLocaleDateString();
-      setDataSource(`Simulación Dinámica Sumapaz · ${isToday}`);
+      const label = `Simulación Dinámica Sumapaz · ${isToday}`;
+      setDataSource(label);
+      logSweepDetections(generated, selectedHours, label);
     } finally {
       setLoading(false);
     }
@@ -455,12 +568,22 @@ export default function App() {
     return () => clearInterval(timer);
   }, []);
 
-  const handleRefreshSweep = () => {
-    const freshSeed = Date.now();
-    setSweepSeed(freshSeed);
-    loadData(hours, freshSeed);
+  const handleChangeTimeWindow = (newHours: TimeWindowHours) => {
+    if (newHours === hours) return;
+    addLog('INFO', 'FILTRO', `Ventana temporal cambiada a últimas ${newHours} horas.`);
+    setHours(newHours);
   };
 
+  const handleRefreshSweep = () => {
+    const freshSeed = Date.now();
+    addLog('INFO', 'BARRIDO', `Actualización manual solicitada (últimas ${hours}h).`);
+    setSweepSeed(freshSeed);
+  };
+
+  const handleChangeMinFrp = (val: number, label: string) => {
+    setMinFrp(val);
+    addLog('INFO', 'FILTRO', `Filtro de anomalías cambiado a: ${label}.`);
+  };
 
   // Filtrado reactivo de anomalías
   const filteredAnomalies = useMemo(() => {
@@ -471,6 +594,46 @@ export default function App() {
       return true;
     });
   }, [anomalies, filterSatellite, minFrp, searchSector]);
+
+  // Filtrado de logs para visor móvil y desktop
+  const filteredLogs = useMemo(() => {
+    return logs.filter(log => {
+      if (logFilter === 'DETECTION' && log.level !== 'DETECTION') return false;
+      if (logFilter === 'WARN' && log.level !== 'WARN' && log.level !== 'ERROR') return false;
+      if (logFilter === 'SYSTEM' && log.level !== 'INFO' && log.level !== 'TELEMETRY') return false;
+      if (logSearch.trim()) {
+        const q = logSearch.toLowerCase();
+        const hay = `${log.source} ${log.message} ${log.details || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [logs, logFilter, logSearch]);
+
+  const handleCopyLogs = () => {
+    const text = filteredLogs
+      .map(l => `[${l.timestamp}] [${l.level}] [${l.source}] ${l.message}${l.details ? ` — ${l.details}` : ''}`)
+      .join('\n');
+    navigator.clipboard.writeText(text);
+    setLogsCopied(true);
+    setTimeout(() => setLogsCopied(false), 2000);
+  };
+
+  const handleDownloadLogs = () => {
+    const text = logs
+      .map(l => `[${l.timestamp}] [${l.level}] [${l.source}] ${l.message}${l.details ? ` — ${l.details}` : ''}`)
+      .join('\n');
+    const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `guardabosques_sumapaz_logs_${new Date().toISOString().substring(0, 10)}.log`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    addLog('INFO', 'EXPORTACIÓN', `Archivo de logs descargado (${logs.length} registros).`);
+  };
 
   // Métricas agregadas
   const metrics = useMemo(() => {
@@ -764,6 +927,12 @@ export default function App() {
     if (mapInstanceRef.current) {
       mapInstanceRef.current.flyTo([anomaly.latitude, anomaly.longitude], 13, { duration: 0.8 });
     }
+    addLog(
+      'INFO',
+      'INSPECTOR',
+      `Foco enfocado: ${anomaly.id} · ${anomaly.sector}`,
+      `FRP: ${anomaly.frp} MW | Satélite: ${anomaly.satellite} | GPS: ${anomaly.latitude.toFixed(4)}, ${anomaly.longitude.toFixed(4)}`
+    );
     if (window.innerWidth < 768) {
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
@@ -814,6 +983,7 @@ export default function App() {
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    addLog('INFO', 'EXPORTACIÓN', `Reporte CSV exportado con ${filteredAnomalies.length} focos (ventana ${hours}h).`);
   };
 
   // Cálculos dinámicos del simulador de física térmica
@@ -827,89 +997,123 @@ export default function App() {
       {/* ===================================================================== */}
       {/* TOP NAVIGATION BAR: Contrato de 3 Zonas (Brand, Links/Filters, Actions) */}
       {/* ===================================================================== */}
-      <header className="flex items-center justify-between gap-2 md:gap-6 px-3 sm:px-5 py-2 sm:py-3 border-b border-slate-800/80 bg-slate-900/90 backdrop-blur-md z-30 shrink-0 pt-[max(0.6rem,env(safe-area-inset-top))]">
+      <header className="flex flex-col md:flex-row md:items-center md:justify-between gap-2 md:gap-4 px-3 sm:px-5 py-2 sm:py-3 border-b border-slate-800/80 bg-slate-900/90 backdrop-blur-md z-30 shrink-0 pt-[max(0.6rem,env(safe-area-inset-top))]">
         
-        {/* Zona 1: Brand Wordmark */}
-        <div className="flex items-center gap-2 sm:gap-3 shrink-0">
-          <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg bg-emerald-950/80 border border-emerald-500/50 flex items-center justify-center text-emerald-400 font-bold text-xs sm:text-sm shadow-inner">
-            <Compass className="w-4 h-4 text-emerald-400" />
+        {/* Fila Principal: Brand + Acciones Móviles */}
+        <div className="flex items-center justify-between gap-2 w-full md:w-auto shrink-0">
+          {/* Zona 1: Brand Wordmark */}
+          <div className="flex items-center gap-2 sm:gap-3 shrink-0 min-w-0">
+            <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg bg-emerald-950/80 border border-emerald-500/50 flex items-center justify-center text-emerald-400 font-bold text-xs sm:text-sm shadow-inner shrink-0">
+              <Compass className="w-4 h-4 text-emerald-400" />
+            </div>
+            <div className="flex items-baseline gap-1.5 sm:gap-2 min-w-0">
+              <span className="text-sm sm:text-lg font-bold tracking-tight text-white whitespace-nowrap truncate">
+                Guardabosques Sumapaz
+              </span>
+              <span className="text-xs text-slate-400 hidden xl:inline">
+                · Teledetección Satelital NASA FIRMS
+              </span>
+            </div>
           </div>
-          <div className="flex items-baseline gap-1.5 sm:gap-2">
-            <span className="text-base sm:text-lg font-bold tracking-tight text-white whitespace-nowrap">
-              Guardabosques Sumapaz
-            </span>
-            <span className="text-xs text-slate-400 hidden xl:inline">
-              · Teledetección Satelital NASA FIRMS
-            </span>
+
+          {/* Zona Móvil Fila Superior: Clave NASA + Logs + Refrescar */}
+          <div className="flex md:hidden items-center gap-1.5 shrink-0">
+            <button
+              onClick={() => {
+                setKeyInput(nasaFirmsKey);
+                setKeyFeedback(null);
+                setShowNasaKeyModal(true);
+              }}
+              className={`flex items-center gap-1 px-2 py-1.5 rounded-lg border text-xs font-bold transition-all shadow-md active:scale-95 ${
+                nasaFirmsKey
+                  ? 'bg-emerald-950/90 text-emerald-300 border-emerald-500 shadow-emerald-950/40'
+                  : 'bg-gradient-to-r from-amber-500/25 via-emerald-500/20 to-cyan-500/25 hover:from-amber-500/35 hover:to-cyan-500/35 text-amber-300 border-amber-500/70 shadow-amber-950/40 ring-1 ring-amber-500/30'
+              }`}
+              title="Conectar clave API gratuita de NASA FIRMS para telemetría en tiempo real"
+            >
+              <Satellite className={`w-3.5 h-3.5 shrink-0 ${nasaFirmsKey ? 'text-emerald-400' : 'text-amber-400 animate-pulse'}`} />
+              <span className="whitespace-nowrap font-bold text-[11px]">
+                {nasaFirmsKey ? 'NASA Vivo' : 'Clave NASA'}
+              </span>
+            </button>
+
+            <button
+              onClick={() => setShowLogsModal(true)}
+              className="flex items-center gap-1 px-2 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-slate-700 text-[11px] font-semibold active:scale-95"
+              title="Ver logs de telemetría y detecciones"
+            >
+              <Terminal className="w-3.5 h-3.5 text-emerald-400" />
+              <span className="font-mono">{logs.length}</span>
+            </button>
+
+            <button
+              onClick={handleRefreshSweep}
+              disabled={loading}
+              className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 active:scale-95"
+              title="Refrescar barrido satelital"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin text-cyan-400' : 'text-cyan-400'}`} />
+            </button>
           </div>
         </div>
 
-        {/* Zona Móvil Exclusiva: Acciones rápidas + Clave NASA Destacada */}
-        <div className="flex md:hidden items-center gap-1.5 shrink-0">
-          {/* Botón Destacado de Clave NASA en Móvil */}
-          <button
-            onClick={() => {
-              setKeyInput(nasaFirmsKey);
-              setKeyFeedback(null);
-              setShowNasaKeyModal(true);
-            }}
-            className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-bold transition-all shadow-md active:scale-95 ${
-              nasaFirmsKey
-                ? 'bg-emerald-950/90 text-emerald-300 border-emerald-500 shadow-emerald-950/40'
-                : 'bg-gradient-to-r from-amber-500/25 via-emerald-500/20 to-cyan-500/25 hover:from-amber-500/35 hover:to-cyan-500/35 text-amber-300 border-amber-500/70 shadow-amber-950/40 ring-1 ring-amber-500/30'
-            }`}
-            title="Conectar clave API gratuita de NASA FIRMS para telemetría en tiempo real"
-          >
-            <Satellite className={`w-3.5 h-3.5 shrink-0 ${nasaFirmsKey ? 'text-emerald-400' : 'text-amber-400 animate-pulse'}`} />
-            <span className="whitespace-nowrap font-bold text-[11px]">
-              {nasaFirmsKey ? 'NASA En Vivo' : 'Clave NASA Gratis'}
-            </span>
-          </button>
-
-          {/* Selector de horas compacto para móviles */}
-          <div className="flex items-center p-0.5 bg-slate-950/80 rounded-lg border border-slate-800 text-[11px]">
-            {([24, 48, 72] as const).map(opt => (
-              <button
-                key={opt}
-                onClick={() => setHours(opt)}
-                className={`px-1.5 py-0.5 rounded font-semibold transition-all ${
-                  hours === opt ? 'bg-emerald-600 text-white' : 'text-slate-400'
-                }`}
-              >
-                {opt}h
-              </button>
-            ))}
-          </div>
-
-          {/* Botón de Actualizar Barrido */}
-          <button
-            onClick={handleRefreshSweep}
-            disabled={loading}
-            className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 active:scale-95"
-            title="Refrescar barrido satelital"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin text-cyan-400' : 'text-cyan-400'}`} />
-          </button>
-        </div>
-
-        {/* Zona 2: Selector Temporal Segmentado & Acciones Satelitales (Escritorio / Tablet) */}
-        <div className="hidden md:flex items-center gap-2">
-          <div className="flex items-center gap-1.5 p-1 bg-slate-950/70 rounded-lg border border-slate-800">
-            <span className="text-xs text-slate-400 px-2 font-mono hidden sm:inline">Ventana:</span>
-            {(['24', '48', '72'] as const).map(opt => {
-              const val = parseInt(opt, 10) as 24 | 48 | 72;
-              const active = hours === val;
-              return (
+        {/* Sub-barra Móvil Exclusiva: Selector 12h / 24h / 36h / 72h + Principales Anomalías */}
+        <div className="flex md:hidden items-center justify-between gap-2 pt-1.5 border-t border-slate-800/70 w-full">
+          <div className="flex items-center gap-1 p-0.5 bg-slate-950/90 rounded-lg border border-slate-800 flex-1">
+            <Clock className="w-3 h-3 text-cyan-400 ml-1.5 shrink-0" />
+            <div className="grid grid-cols-4 gap-0.5 flex-1">
+              {TIME_WINDOWS.map(opt => (
                 <button
                   key={opt}
-                  onClick={() => setHours(val)}
-                  className={`px-3 py-1 text-xs font-semibold rounded-md transition-all whitespace-nowrap ${
-                    active
+                  onClick={() => handleChangeTimeWindow(opt)}
+                  className={`py-1 rounded text-[11px] font-bold transition-all ${
+                    hours === opt
                       ? 'bg-emerald-600 text-white shadow-sm'
                       : 'text-slate-400 hover:text-slate-200'
                   }`}
                 >
                   {opt}h
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <button
+            onClick={() =>
+              handleChangeMinFrp(
+                minFrp >= 10 ? 0 : 10,
+                minFrp >= 10 ? 'Todas las anomalías' : 'Principales (≥10 MW)'
+              )
+            }
+            className={`flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-bold whitespace-nowrap transition-all active:scale-95 ${
+              minFrp >= 10
+                ? 'bg-amber-500/20 text-amber-300 border-amber-500/60'
+                : 'bg-slate-950/80 text-slate-300 border-slate-800'
+            }`}
+            title="Filtrar principales anomalías térmicas (≥10 MW)"
+          >
+            <Filter className="w-3 h-3 text-amber-400" />
+            <span>{minFrp >= 50 ? '≥50MW' : minFrp >= 10 ? 'Principales' : 'Todas'}</span>
+          </button>
+        </div>
+
+        {/* Zona 2: Selector Temporal Segmentado (12/24/36/72h) & Acciones Satelitales (Escritorio / Tablet) */}
+        <div className="hidden md:flex items-center gap-2 flex-wrap">
+          <div className="flex items-center gap-1 p-1 bg-slate-950/70 rounded-lg border border-slate-800">
+            <span className="text-xs text-slate-400 px-2 font-mono hidden lg:inline">Últimas:</span>
+            {TIME_WINDOWS.map(val => {
+              const active = hours === val;
+              return (
+                <button
+                  key={val}
+                  onClick={() => handleChangeTimeWindow(val)}
+                  className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-all whitespace-nowrap ${
+                    active
+                      ? 'bg-emerald-600 text-white shadow-sm'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  {val}h
                 </button>
               );
             })}
@@ -923,7 +1127,7 @@ export default function App() {
             title="Ejecutar nuevo barrido satelital y refrescar coordenadas dinámicas"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin text-cyan-400' : 'text-cyan-400'}`} />
-            <span className="hidden sm:inline">Actualizar Barrido</span>
+            <span className="hidden lg:inline">Actualizar Barrido</span>
           </button>
 
           {/* Botón Destacado de Clave NASA FIRMS en Escritorio */}
@@ -942,10 +1146,10 @@ export default function App() {
           >
             <Satellite className={`w-4 h-4 shrink-0 ${nasaFirmsKey ? 'text-emerald-400' : 'text-amber-400 animate-pulse'}`} />
             <span className="whitespace-nowrap">
-              {nasaFirmsKey ? '🛰️ NASA FIRMS (En Vivo)' : '🛰️ Conectar Clave API Gratuita NASA'}
+              {nasaFirmsKey ? 'NASA FIRMS (En Vivo)' : 'Conectar Clave API Gratuita NASA'}
             </span>
             {!nasaFirmsKey && (
-              <span className="px-1.5 py-0.5 bg-amber-400/20 text-amber-300 border border-amber-400/40 text-[10px] rounded uppercase font-mono font-bold">
+              <span className="px-1.5 py-0.5 bg-amber-400/20 text-amber-300 border border-amber-400/40 text-[10px] rounded uppercase font-mono font-bold hidden xl:inline">
                 Gratis
               </span>
             )}
@@ -957,33 +1161,44 @@ export default function App() {
           {!isInstalled && (
             <button
               onClick={handleInstallClick}
-              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white shadow-sm transition-all whitespace-nowrap active:scale-95 border border-cyan-400/30"
+              className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-bold rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white shadow-sm transition-all whitespace-nowrap active:scale-95 border border-cyan-400/30"
               title="Instalar como aplicación nativa en tu dispositivo móvil Android o iPhone"
             >
               <Smartphone className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Instalar App</span>
-              <span className="sm:hidden">Instalar</span>
+              <span className="hidden xl:inline">Instalar App</span>
             </button>
           )}
 
+          <button
+            onClick={() => setShowLogsModal(true)}
+            className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-slate-700 transition-colors whitespace-nowrap"
+            title="Visualizar logs del sistema, telemetría y alertas"
+          >
+            <Terminal className="w-3.5 h-3.5 text-emerald-400" />
+            <span>Logs</span>
+            <span className="px-1.5 py-0.2 rounded bg-slate-950 text-emerald-400 font-mono text-[10px] border border-slate-700">
+              {logs.length}
+            </span>
+          </button>
 
           <button
             onClick={() => setShowScienceModal(true)}
-            className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 transition-colors whitespace-nowrap"
+            className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 transition-colors whitespace-nowrap"
             title="Ver fundamentos científicos de la teledetección"
           >
             <BookOpen className="w-3.5 h-3.5 text-cyan-400" />
-            <span className="hidden md:inline">Divulgación Científica</span>
-            <span className="md:hidden">Física</span>
+            <span className="hidden xl:inline">Divulgación Científica</span>
+            <span className="xl:hidden">Física</span>
           </button>
 
           <button
             onClick={() => setShowReportModal(true)}
-            className="flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 transition-colors shadow-sm whitespace-nowrap"
+            className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 transition-colors shadow-sm whitespace-nowrap"
             title="Generar reporte táctico para brigadistas y guardaparques"
           >
             <FileText className="w-3.5 h-3.5 text-slate-950" />
-            <span>Reporte Brigadas</span>
+            <span className="hidden lg:inline">Reporte Brigadas</span>
+            <span className="lg:hidden">Reporte</span>
           </button>
         </div>
       </header>
@@ -1052,7 +1267,7 @@ export default function App() {
             </button>
 
             <button
-              onClick={() => loadData(hours)}
+              onClick={handleRefreshSweep}
               className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900/95 hover:bg-slate-800 border border-slate-700/80 text-xs font-semibold text-slate-300 shadow-xl transition-colors backdrop-blur-sm"
               title="Refrescar telemetría satelital"
             >
@@ -1174,139 +1389,336 @@ export default function App() {
           )}
         </div>
 
-        {/* LATERAL COLUMN: Focos List & Tactical Inspector */}
+        {/* LATERAL COLUMN: Focos List, Principales Anomalías & Visor de Logs */}
         <aside className="w-full md:w-80 lg:w-96 bg-slate-900/95 border-t md:border-t-0 md:border-l border-slate-800 flex flex-col md:h-full shrink-0 z-10">
           
-          {/* Header con filtros de búsqueda rápida */}
-          <div className="p-3 border-b border-slate-800 space-y-2 bg-slate-900">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-1.5">
-                <Activity className="w-3.5 h-3.5 text-cyan-400" />
-                <h2 className="text-xs font-bold uppercase tracking-wider text-slate-200">
-                  Focos Térmicos ({filteredAnomalies.length})
-                </h2>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <span className="text-[10px] text-slate-400 font-mono hidden sm:inline">
-                  {lastSweepTime ? `${lastSweepTime}` : ''}
-                </span>
-                <span className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-mono border ${
-                  nasaFirmsKey
-                    ? 'border-emerald-500/50 bg-emerald-950/60 text-emerald-300'
-                    : 'border-cyan-500/50 bg-cyan-950/60 text-cyan-300'
-                }`}>
-                  <span className={`w-1.5 h-1.5 rounded-full ${nasaFirmsKey ? 'bg-emerald-400 animate-pulse' : 'bg-cyan-400'}`} />
-                  {nasaFirmsKey ? 'NASA En Vivo' : 'Dinámico Hoy'}
-                </span>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 gap-1.5">
-              <select
-                value={filterSatellite}
-                onChange={e => setFilterSatellite(e.target.value)}
-                className="bg-slate-950 border border-slate-800 rounded px-2 py-1 text-xs text-slate-300 focus:outline-none focus:border-cyan-500"
-              >
-                <option value="ALL">Todos los Sensores</option>
-                <option value="VIIRS">Solo VIIRS (375m)</option>
-                <option value="MODIS">Solo MODIS (1km)</option>
-              </select>
-
-              <input
-                type="text"
-                placeholder="Filtrar por sector..."
-                value={searchSector}
-                onChange={e => setSearchSector(e.target.value)}
-                className="bg-slate-950 border border-slate-800 rounded px-2 py-1 text-xs text-slate-300 placeholder-slate-500 focus:outline-none focus:border-cyan-500"
-              />
-            </div>
+          {/* Selector de Pestañas: Focos vs Logs */}
+          <div className="px-3 pt-2.5 pb-2 border-b border-slate-800 bg-slate-950/60 flex items-center gap-1.5">
+            <button
+              onClick={() => setSidebarView('anomalies')}
+              className={`flex-1 flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg text-xs font-bold transition-all ${
+                sidebarView === 'anomalies'
+                  ? 'bg-cyan-600/25 text-cyan-300 border border-cyan-500/50 shadow-sm'
+                  : 'bg-slate-900/80 text-slate-400 border border-slate-800 hover:text-slate-200'
+              }`}
+            >
+              <Flame className="w-3.5 h-3.5 text-amber-400" />
+              <span>Focos ({filteredAnomalies.length})</span>
+            </button>
+            <button
+              onClick={() => setSidebarView('logs')}
+              className={`flex-1 flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg text-xs font-bold transition-all ${
+                sidebarView === 'logs'
+                  ? 'bg-emerald-600/25 text-emerald-300 border border-emerald-500/50 shadow-sm'
+                  : 'bg-slate-900/80 text-slate-400 border border-slate-800 hover:text-slate-200'
+              }`}
+            >
+              <Terminal className="w-3.5 h-3.5 text-emerald-400" />
+              <span>Logs ({logs.length})</span>
+            </button>
           </div>
 
-          {/* Listado scrolleable de focos */}
-          <div className="flex-1 overflow-y-auto divide-y divide-slate-800/60 p-2 space-y-1">
-            {loading ? (
-              <div className="p-8 text-center text-xs text-slate-400 flex flex-col items-center justify-center gap-2">
-                <RefreshCw className="w-5 h-5 text-cyan-400 animate-spin" />
-                <span>Sincronizando telemetría satelital...</span>
-              </div>
-            ) : filteredAnomalies.length === 0 ? (
-              <div className="p-6 text-center text-xs text-slate-400 space-y-2">
-                <div className="w-8 h-8 rounded-full bg-slate-800 flex items-center justify-center mx-auto text-emerald-400">
-                  <CheckCircle2 className="w-4 h-4" />
+          {sidebarView === 'anomalies' ? (
+            <>
+              {/* Header con filtros de búsqueda rápida y principales anomalías */}
+              <div className="p-3 border-b border-slate-800 space-y-2.5 bg-slate-900">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-1.5">
+                    <Activity className="w-3.5 h-3.5 text-cyan-400" />
+                    <h2 className="text-xs font-bold uppercase tracking-wider text-slate-200">
+                      Últimas {hours}h ({filteredAnomalies.length})
+                    </h2>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[10px] text-slate-400 font-mono hidden sm:inline">
+                      {lastSweepTime ? `${lastSweepTime}` : ''}
+                    </span>
+                    <span className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-mono border ${
+                      nasaFirmsKey
+                        ? 'border-emerald-500/50 bg-emerald-950/60 text-emerald-300'
+                        : 'border-cyan-500/50 bg-cyan-950/60 text-cyan-300'
+                    }`}>
+                      <span className={`w-1.5 h-1.5 rounded-full ${nasaFirmsKey ? 'bg-emerald-400 animate-pulse' : 'bg-cyan-400'}`} />
+                      {nasaFirmsKey ? 'NASA En Vivo' : 'Dinámico Hoy'}
+                    </span>
+                  </div>
                 </div>
-                <p className="font-semibold text-slate-300">
-                  {nasaFirmsKey 
-                    ? '0 anomalías térmicas en Sumapaz hoy' 
-                    : 'Sin focos bajo los criterios seleccionados'}
-                </p>
-                <p className="text-[11px] text-slate-500 leading-relaxed">
-                  {nasaFirmsKey 
-                    ? 'Los satélites VIIRS/MODIS no reportan incendios activos en el Bounding Box del Páramo de Sumapaz durante las últimas ' + hours + ' horas.'
-                    : 'Prueba cambiando los filtros de FRP, ampliando la ventana a 48h/72h o haciendo un nuevo barrido.'}
-                </p>
-                <button
-                  onClick={handleRefreshSweep}
-                  className="mt-2 inline-flex items-center gap-1.5 px-3 py-1 text-xs font-semibold rounded bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 transition-colors"
-                >
-                  <RefreshCw className="w-3 h-3 text-cyan-400" />
-                  <span>Nuevo Barrido Satelital</span>
-                </button>
-              </div>
-            ) : (
-              filteredAnomalies.map(item => {
-                const isSelected = selectedAnomaly?.id === item.id;
-                const tempC = (item.bright_ti4 - 273.15).toFixed(1);
-                const frpColor =
-                  item.risk_level === 'ALTO'
-                    ? 'text-rose-400'
-                    : item.risk_level === 'MEDIO'
-                    ? 'text-amber-400'
-                    : 'text-emerald-400';
 
-                return (
-                  <div
-                    key={item.id}
-                    onClick={() => handleFocusAnomaly(item)}
-                    className={`p-2.5 rounded-lg border transition-all cursor-pointer ${
-                      isSelected
-                        ? 'border-cyan-500 bg-slate-800/90 shadow-md'
-                        : 'border-slate-800/80 bg-slate-950/50 hover:bg-slate-800/50'
-                    }`}
+                {/* Filtro rápido de Principales Anomalías Térmicas (FRP) */}
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[10px] text-slate-400 font-semibold uppercase tracking-wider">
+                    <span className="flex items-center gap-1">
+                      <Filter className="w-3 h-3 text-amber-400" />
+                      Principales Anomalías (FRP)
+                    </span>
+                    <span className="font-mono text-slate-500">
+                      {filteredAnomalies.length}/{anomalies.length}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1">
+                    <button
+                      onClick={() => handleChangeMinFrp(0, 'Todas las anomalías')}
+                      className={`py-1 px-1.5 rounded text-[11px] font-semibold border transition-all ${
+                        minFrp === 0
+                          ? 'bg-cyan-600 text-white border-cyan-500 shadow-sm'
+                          : 'bg-slate-950 text-slate-400 border-slate-800 hover:text-slate-200'
+                      }`}
+                    >
+                      Todas
+                    </button>
+                    <button
+                      onClick={() => handleChangeMinFrp(10, 'Principales (≥10 MW)')}
+                      className={`py-1 px-1.5 rounded text-[11px] font-semibold border transition-all ${
+                        minFrp === 10
+                          ? 'bg-amber-600 text-white border-amber-500 shadow-sm'
+                          : 'bg-slate-950 text-amber-300/80 border-slate-800 hover:text-amber-300'
+                      }`}
+                    >
+                      Princip. ≥10MW
+                    </button>
+                    <button
+                      onClick={() => handleChangeMinFrp(50, 'Críticas (≥50 MW)')}
+                      className={`py-1 px-1.5 rounded text-[11px] font-semibold border transition-all ${
+                        minFrp === 50
+                          ? 'bg-rose-600 text-white border-rose-500 shadow-sm'
+                          : 'bg-slate-950 text-rose-300/80 border-slate-800 hover:text-rose-300'
+                      }`}
+                    >
+                      Críticas ≥50MW
+                    </button>
+                  </div>
+                </div>
+
+                {/* Filtros de Sensor y Sector */}
+                <div className="grid grid-cols-2 gap-1.5">
+                  <select
+                    value={filterSatellite}
+                    onChange={e => setFilterSatellite(e.target.value)}
+                    className="bg-slate-950 border border-slate-800 rounded px-2 py-1 text-xs text-slate-300 focus:outline-none focus:border-cyan-500"
                   >
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="font-bold text-slate-200 truncate pr-2">
-                        {item.sector}
-                      </span>
-                      <span className={`font-mono font-bold text-xs ${frpColor} tabular-nums shrink-0`}>
-                        {item.frp} MW
-                      </span>
-                    </div>
+                    <option value="ALL">Todos los Sensores</option>
+                    <option value="VIIRS">Solo VIIRS (375m)</option>
+                    <option value="MODIS">Solo MODIS (1km)</option>
+                  </select>
 
-                    <div className="mt-1 flex items-center justify-between text-[11px] text-slate-400 font-mono">
-                      <span>{item.satellite}</span>
-                      <span>{tempC}°C · {item.bright_ti4} K</span>
-                      <span>{item.acq_time}Z</span>
+                  <input
+                    type="text"
+                    placeholder="Filtrar por sector..."
+                    value={searchSector}
+                    onChange={e => setSearchSector(e.target.value)}
+                    className="bg-slate-950 border border-slate-800 rounded px-2 py-1 text-xs text-slate-300 placeholder-slate-500 focus:outline-none focus:border-cyan-500"
+                  />
+                </div>
+              </div>
+
+              {/* Listado scrolleable de focos */}
+              <div className="flex-1 overflow-y-auto divide-y divide-slate-800/60 p-2 space-y-1">
+                {loading ? (
+                  <div className="p-8 text-center text-xs text-slate-400 flex flex-col items-center justify-center gap-2">
+                    <RefreshCw className="w-5 h-5 text-cyan-400 animate-spin" />
+                    <span>Sincronizando telemetría satelital...</span>
+                  </div>
+                ) : filteredAnomalies.length === 0 ? (
+                  <div className="p-6 text-center text-xs text-slate-400 space-y-2">
+                    <div className="w-8 h-8 rounded-full bg-slate-800 flex items-center justify-center mx-auto text-emerald-400">
+                      <CheckCircle2 className="w-4 h-4" />
+                    </div>
+                    <p className="font-semibold text-slate-300">
+                      {nasaFirmsKey && anomalies.length === 0
+                        ? `0 anomalías térmicas en Sumapaz (${hours}h)`
+                        : 'Sin focos bajo los criterios seleccionados'}
+                    </p>
+                    <p className="text-[11px] text-slate-500 leading-relaxed">
+                      {nasaFirmsKey && anomalies.length === 0
+                        ? `Los satélites VIIRS/MODIS no reportan incendios activos en el Páramo de Sumapaz durante las últimas ${hours} horas.`
+                        : 'Prueba cambiando el filtro de FRP, ampliando la ventana (12h/24h/36h/72h) o haciendo un nuevo barrido.'}
+                    </p>
+                    <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                      {minFrp > 0 && (
+                        <button
+                          onClick={() => handleChangeMinFrp(0, 'Todas las anomalías')}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold rounded bg-amber-950/60 hover:bg-amber-900/60 text-amber-300 border border-amber-700/50 transition-colors"
+                        >
+                          <span>Ver todas</span>
+                        </button>
+                      )}
+                      <button
+                        onClick={handleRefreshSweep}
+                        className="inline-flex items-center gap-1.5 px-3 py-1 text-xs font-semibold rounded bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 transition-colors"
+                      >
+                        <RefreshCw className="w-3 h-3 text-cyan-400" />
+                        <span>Nuevo Barrido</span>
+                      </button>
                     </div>
                   </div>
-                );
-              })
-            )}
-          </div>
+                ) : (
+                  filteredAnomalies.map(item => {
+                    const isSelected = selectedAnomaly?.id === item.id;
+                    const tempC = (item.bright_ti4 - 273.15).toFixed(1);
+                    const frpColor =
+                      item.risk_level === 'ALTO'
+                        ? 'text-rose-400'
+                        : item.risk_level === 'MEDIO'
+                        ? 'text-amber-400'
+                        : 'text-emerald-400';
+                    const ageLabel =
+                      item.hours_ago !== undefined
+                        ? item.hours_ago < 1
+                          ? `hace ${Math.max(1, Math.round(item.hours_ago * 60))}m`
+                          : `hace ${item.hours_ago.toFixed(1)}h`
+                        : `${item.acq_time}Z`;
 
-          {/* Footer del inspector con coordenadas de selección activa */}
-          {selectedAnomaly && (
-            <div className="p-3 border-t border-slate-800 bg-slate-950/90 text-xs font-mono space-y-1">
-              <div className="flex items-center justify-between text-slate-400">
-                <span>Foco Seleccionado:</span>
-                <span className="text-cyan-400 font-bold">{selectedAnomaly.id}</span>
+                    return (
+                      <div
+                        key={item.id}
+                        onClick={() => handleFocusAnomaly(item)}
+                        className={`p-2.5 rounded-lg border transition-all cursor-pointer ${
+                          isSelected
+                            ? 'border-cyan-500 bg-slate-800/90 shadow-md'
+                            : 'border-slate-800/80 bg-slate-950/50 hover:bg-slate-800/50'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-bold text-slate-200 truncate pr-2">
+                            {item.sector}
+                          </span>
+                          <span className={`font-mono font-bold text-xs ${frpColor} tabular-nums shrink-0`}>
+                            {item.frp} MW
+                          </span>
+                        </div>
+
+                        <div className="mt-1 flex items-center justify-between text-[11px] text-slate-400 font-mono">
+                          <span className="truncate">{item.satellite}</span>
+                          <span>{tempC}°C</span>
+                          <span className="text-cyan-300/90">{ageLabel}</span>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
               </div>
-              <div className="text-slate-300">
-                Lat: {selectedAnomaly.latitude.toFixed(4)}°, Lon: {selectedAnomaly.longitude.toFixed(4)}°
+
+              {/* Footer del inspector con coordenadas de selección activa */}
+              {selectedAnomaly && (
+                <div className="p-3 border-t border-slate-800 bg-slate-950/90 text-xs font-mono space-y-1">
+                  <div className="flex items-center justify-between text-slate-400">
+                    <span>Foco Seleccionado:</span>
+                    <span className="text-cyan-400 font-bold">{selectedAnomaly.id}</span>
+                  </div>
+                  <div className="text-slate-300">
+                    Lat: {selectedAnomaly.latitude.toFixed(4)}°, Lon: {selectedAnomaly.longitude.toFixed(4)}°
+                  </div>
+                  <div className="text-[10px] text-slate-500">
+                    DMS: {decimalToDMS(selectedAnomaly.latitude, true)} {decimalToDMS(selectedAnomaly.longitude, false)}
+                  </div>
+                </div>
+              )}
+            </>
+          ) : (
+            <>
+              {/* Panel Inline de Logs (Móvil & Desktop) */}
+              <div className="p-3 border-b border-slate-800 space-y-2 bg-slate-900">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-1.5">
+                    <Terminal className="w-3.5 h-3.5 text-emerald-400" />
+                    <h2 className="text-xs font-bold uppercase tracking-wider text-slate-200">
+                      Registro de Logs ({filteredLogs.length})
+                    </h2>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <button
+                      onClick={handleCopyLogs}
+                      className="p-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700"
+                      title="Copiar logs filtrados"
+                    >
+                      {logsCopied ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                    </button>
+                    <button
+                      onClick={() => setShowLogsModal(true)}
+                      className="p-1 rounded bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700"
+                      title="Abrir visor completo de logs"
+                    >
+                      <Maximize2 className="w-3 h-3" />
+                    </button>
+                    <button
+                      onClick={() => setLogs([])}
+                      className="p-1 rounded bg-slate-800 hover:bg-rose-950/60 text-slate-400 hover:text-rose-300 border border-slate-700"
+                      title="Limpiar logs"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-4 gap-1">
+                  {([
+                    { id: 'ALL', label: 'Todos' },
+                    { id: 'DETECTION', label: 'Focos' },
+                    { id: 'SYSTEM', label: 'Sistema' },
+                    { id: 'WARN', label: 'Alertas' }
+                  ] as const).map(tab => (
+                    <button
+                      key={tab.id}
+                      onClick={() => setLogFilter(tab.id)}
+                      className={`py-1 rounded text-[10px] font-bold border transition-all ${
+                        logFilter === tab.id
+                          ? 'bg-emerald-600 text-white border-emerald-500'
+                          : 'bg-slate-950 text-slate-400 border-slate-800 hover:text-slate-200'
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+
+                <input
+                  type="text"
+                  placeholder="Buscar en logs (sector, NASA, error)..."
+                  value={logSearch}
+                  onChange={e => setLogSearch(e.target.value)}
+                  className="w-full bg-slate-950 border border-slate-800 rounded px-2 py-1 text-xs text-slate-300 placeholder-slate-500 focus:outline-none focus:border-emerald-500"
+                />
               </div>
-              <div className="text-[10px] text-slate-500">
-                DMS: {decimalToDMS(selectedAnomaly.latitude, true)} {decimalToDMS(selectedAnomaly.longitude, false)}
+
+              <div className="flex-1 min-h-[240px] overflow-y-auto p-2 space-y-1.5 bg-slate-950/70 font-mono text-[11px]">
+                {filteredLogs.length === 0 ? (
+                  <div className="p-6 text-center text-xs text-slate-500">
+                    Sin registros para el filtro actual.
+                  </div>
+                ) : (
+                  filteredLogs.map(log => {
+                    const badgeStyle =
+                      log.level === 'DETECTION'
+                        ? 'bg-amber-950/70 text-amber-300 border-amber-500/40'
+                        : log.level === 'TELEMETRY'
+                        ? 'bg-cyan-950/70 text-cyan-300 border-cyan-500/40'
+                        : log.level === 'WARN'
+                        ? 'bg-orange-950/70 text-orange-300 border-orange-500/40'
+                        : log.level === 'ERROR'
+                        ? 'bg-rose-950/70 text-rose-300 border-rose-500/40'
+                        : 'bg-slate-800 text-slate-300 border-slate-700';
+
+                    return (
+                      <div
+                        key={log.id}
+                        className="p-2 rounded-lg bg-slate-900/90 border border-slate-800/90 space-y-1"
+                      >
+                        <div className="flex items-center justify-between gap-1.5">
+                          <span className={`px-1.5 py-0.5 rounded text-[9px] font-bold border ${badgeStyle}`}>
+                            {log.level} · {log.source}
+                          </span>
+                          <span className="text-[10px] text-slate-500 shrink-0">{log.timestamp}</span>
+                        </div>
+                        <p className="text-slate-200 leading-snug font-sans text-[11px]">{log.message}</p>
+                        {log.details && (
+                          <p className="text-[10px] text-slate-400 break-words">{log.details}</p>
+                        )}
+                      </div>
+                    );
+                  })
+                )}
               </div>
-            </div>
+            </>
           )}
         </aside>
 
@@ -1328,6 +1740,15 @@ export default function App() {
             >
               <FileText className="w-3.5 h-3.5 text-slate-950" />
               <span>Reporte Brigadas</span>
+            </button>
+
+            <button
+              onClick={() => setShowLogsModal(true)}
+              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-slate-700 transition-all active:scale-95"
+              title="Ver logs del sistema, telemetría NASA y anomalías detectadas"
+            >
+              <Terminal className="w-3.5 h-3.5 text-emerald-400" />
+              <span>Logs ({logs.length})</span>
             </button>
 
             <button
@@ -2056,12 +2477,12 @@ export default function App() {
                 {/* Selector de Horas en Móvil */}
                 <div className="p-3 rounded-xl bg-slate-950/80 border border-slate-800 space-y-1.5">
                   <span className="text-[11px] text-slate-400 font-semibold block">Ventana Temporal de Análisis:</span>
-                  <div className="grid grid-cols-3 gap-1.5">
-                    {([24, 48, 72] as const).map(opt => (
+                  <div className="grid grid-cols-4 gap-1.5">
+                    {TIME_WINDOWS.map(opt => (
                       <button
                         key={opt}
                         onClick={() => {
-                          setHours(opt);
+                          handleChangeTimeWindow(opt);
                           setShowMobileToolsModal(false);
                         }}
                         className={`py-2 text-xs font-bold rounded-lg transition-all ${
@@ -2070,11 +2491,28 @@ export default function App() {
                             : 'bg-slate-900 text-slate-400 border border-slate-800 hover:text-slate-200'
                         }`}
                       >
-                        {opt} Horas
+                        {opt}h
                       </button>
                     ))}
                   </div>
                 </div>
+
+                {/* Botón de Logs en Menú Móvil */}
+                <button
+                  onClick={() => {
+                    setShowMobileToolsModal(false);
+                    setShowLogsModal(true);
+                  }}
+                  className="w-full flex items-center justify-between p-3 rounded-xl bg-slate-950 border border-slate-800 hover:border-emerald-500/60 text-emerald-300 font-bold text-xs"
+                >
+                  <span className="flex items-center gap-2">
+                    <Terminal className="w-4 h-4 text-emerald-400" />
+                    Ver Logs de Telemetría y Detecciones
+                  </span>
+                  <span className="font-mono px-2 py-0.5 rounded bg-slate-900 border border-slate-700">
+                    {logs.length}
+                  </span>
+                </button>
               </div>
 
               {/* Sección 3: Controles del Mapa */}
@@ -2162,6 +2600,158 @@ export default function App() {
                 className="px-4 py-1.5 text-xs font-semibold rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 transition-colors"
               >
                 Cerrar Menú
+              </button>
+            </div>
+
+          </div>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* MODAL: VISOR DE LOGS DE TELEMETRÍA Y DETECCIONES (Móvil & Desktop)   */}
+      {/* ===================================================================== */}
+      {showLogsModal && (
+        <div className="fixed inset-0 z-[9999] flex items-center justify-center p-2 sm:p-4 bg-slate-950/85 backdrop-blur-sm">
+          <div className="bg-slate-900 border border-slate-700/80 rounded-2xl max-w-4xl w-full max-h-[90vh] flex flex-col shadow-2xl overflow-hidden text-slate-100">
+            
+            {/* Modal Header */}
+            <div className="p-3.5 sm:p-4 border-b border-slate-800 flex items-center justify-between bg-slate-950/90 shrink-0">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-emerald-950/80 border border-emerald-500/50 flex items-center justify-center text-emerald-400 shrink-0">
+                  <Terminal className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-sm sm:text-base font-bold text-white truncate">
+                    Visor de Logs del Sistema y Telemetría
+                  </h3>
+                  <p className="text-[11px] text-slate-400 font-mono truncate">
+                    Ventana activa: {hours}h · {logs.length} registros · {dataSource}
+                  </p>
+                </div>
+              </div>
+              <button
+                onClick={() => setShowLogsModal(false)}
+                className="text-slate-400 hover:text-white p-1.5 rounded-lg hover:bg-slate-800 transition-colors shrink-0"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Controles de Filtrado de Logs */}
+            <div className="p-3 border-b border-slate-800 bg-slate-900/95 flex flex-col sm:flex-row sm:items-center gap-2 shrink-0">
+              <div className="grid grid-cols-4 gap-1.5 sm:flex sm:items-center">
+                {([
+                  { id: 'ALL', label: `Todos (${logs.length})` },
+                  { id: 'DETECTION', label: 'Detecciones' },
+                  { id: 'SYSTEM', label: 'Sistema' },
+                  { id: 'WARN', label: 'Alertas' }
+                ] as const).map(tab => (
+                  <button
+                    key={tab.id}
+                    onClick={() => setLogFilter(tab.id)}
+                    className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border transition-all whitespace-nowrap ${
+                      logFilter === tab.id
+                        ? 'bg-emerald-600 text-white border-emerald-500 shadow-sm'
+                        : 'bg-slate-950 text-slate-400 border-slate-800 hover:text-slate-200'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+
+              <input
+                type="text"
+                placeholder="Filtrar por satélite, sector, mensaje o error..."
+                value={logSearch}
+                onChange={e => setLogSearch(e.target.value)}
+                className="flex-1 px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-800 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-emerald-500"
+              />
+            </div>
+
+            {/* Cuerpo Scrolleable de Logs */}
+            <div className="flex-1 overflow-y-auto p-3 sm:p-4 space-y-2 bg-slate-950/90 font-mono text-xs">
+              {filteredLogs.length === 0 ? (
+                <div className="py-12 text-center text-slate-500 space-y-2">
+                  <Terminal className="w-8 h-8 mx-auto text-slate-600" />
+                  <p className="font-sans text-xs">No hay registros de logs que coincidan con el filtro.</p>
+                </div>
+              ) : (
+                filteredLogs.map(log => {
+                  const badgeStyle =
+                    log.level === 'DETECTION'
+                      ? 'bg-amber-950/70 text-amber-300 border-amber-500/40'
+                      : log.level === 'TELEMETRY'
+                      ? 'bg-cyan-950/70 text-cyan-300 border-cyan-500/40'
+                      : log.level === 'WARN'
+                      ? 'bg-orange-950/70 text-orange-300 border-orange-500/40'
+                      : log.level === 'ERROR'
+                      ? 'bg-rose-950/70 text-rose-300 border-rose-500/40'
+                      : 'bg-slate-800 text-slate-300 border-slate-700';
+
+                  return (
+                    <div
+                      key={log.id}
+                      className="p-2.5 sm:p-3 rounded-xl bg-slate-900/90 border border-slate-800/90 flex flex-col gap-1"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <span className={`px-2 py-0.5 rounded text-[10px] font-bold border ${badgeStyle}`}>
+                            {log.level}
+                          </span>
+                          <span className="text-[11px] font-bold text-cyan-300">
+                            [{log.source}]
+                          </span>
+                        </div>
+                        <span className="text-[11px] text-slate-500">{log.timestamp}</span>
+                      </div>
+                      <p className="text-slate-100 font-sans text-xs leading-relaxed">
+                        {log.message}
+                      </p>
+                      {log.details && (
+                        <p className="text-[11px] text-slate-400 break-words">
+                          {log.details}
+                        </p>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            {/* Modal Footer */}
+            <div className="p-3 sm:p-4 border-t border-slate-800 bg-slate-900 flex flex-wrap items-center justify-between gap-2 shrink-0">
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={handleCopyLogs}
+                  disabled={filteredLogs.length === 0}
+                  className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition-colors disabled:opacity-40"
+                >
+                  {logsCopied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5 text-slate-400" />}
+                  <span>{logsCopied ? 'Copiado' : 'Copiar Logs'}</span>
+                </button>
+                <button
+                  onClick={handleDownloadLogs}
+                  disabled={logs.length === 0}
+                  className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 transition-colors disabled:opacity-40"
+                >
+                  <Download className="w-3.5 h-3.5 text-cyan-400" />
+                  <span>Descargar .log</span>
+                </button>
+                <button
+                  onClick={() => setLogs([])}
+                  disabled={logs.length === 0}
+                  className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-slate-800 hover:bg-rose-950/60 text-rose-300 border border-slate-700 transition-colors disabled:opacity-40"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Limpiar</span>
+                </button>
+              </div>
+              <button
+                onClick={() => setShowLogsModal(false)}
+                className="px-4 py-1.5 text-xs font-semibold rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white transition-colors"
+              >
+                Cerrar Visor
               </button>
             </div>
 

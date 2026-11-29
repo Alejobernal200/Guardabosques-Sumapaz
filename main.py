@@ -128,7 +128,7 @@ def fetch_firms_live_data(hours: int = 24) -> Optional[list]:
     if not firms_key:
         return None
 
-    days = max(1, min(10, hours // 24 if hours >= 24 else 1))
+    days = max(1, min(10, (hours + 23) // 24))
     area_str = f"{SUMAPAZ_BBOX['lon_min']},{SUMAPAZ_BBOX['lat_min']},{SUMAPAZ_BBOX['lon_max']},{SUMAPAZ_BBOX['lat_max']}"
     url = f"https://firms.modaps.eosdis.nasa.gov/api/area/csv/{firms_key}/VIIRS_SNPP_NRT/{area_str}/{days}"
 
