@@ -686,11 +686,19 @@ export default function App() {
       delete (mapContainerRef.current as any)._leaflet_id;
     }
 
+    const sumapazBounds = L.latLngBounds(
+      [SUMAPAZ_BBOX.south, SUMAPAZ_BBOX.west],
+      [SUMAPAZ_BBOX.north, SUMAPAZ_BBOX.east]
+    );
+    const boundedMaxArea = sumapazBounds.pad(0.25);
+
     const map = L.map(mapContainerRef.current, {
       center: [SUMAPAZ_BBOX.centerLat, SUMAPAZ_BBOX.centerLon],
       zoom: SUMAPAZ_BBOX.defaultZoom,
-      minZoom: 7,
+      minZoom: 8,
       maxZoom: 17,
+      maxBounds: boundedMaxArea,
+      maxBoundsViscosity: 0.9,
       zoomControl: false
     });
 
@@ -800,21 +808,46 @@ export default function App() {
     bboxLayerRef.current = bboxPolygon;
     landmarksLayerRef.current = landmarksLayer;
 
-    // Ajustar vista automáticamente a todo el Páramo de Sumapaz
-    map.fitBounds(bboxPolygon.getBounds(), { padding: [25, 25] });
+    // Ajustar vista automáticamente a la región acotada del Páramo de Sumapaz
+    const fitSumapazRegion = () => {
+      map.invalidateSize();
+      map.fitBounds(sumapazBounds, { padding: [20, 20], animate: false });
+    };
 
-    // Forzar redibujado de teselas tras reflow del DOM
-    const t1 = setTimeout(() => map.invalidateSize(), 80);
-    const t2 = setTimeout(() => map.invalidateSize(), 400);
-    const t3 = setTimeout(() => map.invalidateSize(), 1200);
+    fitSumapazRegion();
 
-    const onResize = () => map.invalidateSize();
+    // Evitar sobrescribir la vista si el usuario ya interactuó manualmente con el mapa
+    let userInteracted = false;
+    const markUserInteraction = () => {
+      userInteracted = true;
+    };
+    const containerEl = map.getContainer();
+    containerEl.addEventListener('pointerdown', markUserInteraction, { passive: true });
+    containerEl.addEventListener('wheel', markUserInteraction, { passive: true });
+    containerEl.addEventListener('touchstart', markUserInteraction, { passive: true });
+
+    // Reajustar vista acotada tras reflow del DOM en carga/recarga (móvil y escritorio)
+    const refitIfUntouched = () => {
+      map.invalidateSize();
+      if (!userInteracted) {
+        map.fitBounds(sumapazBounds, { padding: [20, 20], animate: false });
+      }
+    };
+
+    const t1 = setTimeout(refitIfUntouched, 80);
+    const t2 = setTimeout(refitIfUntouched, 350);
+    const t3 = setTimeout(refitIfUntouched, 950);
+
+    const onResize = () => refitIfUntouched();
     window.addEventListener('resize', onResize);
 
     return () => {
       clearTimeout(t1);
       clearTimeout(t2);
       clearTimeout(t3);
+      containerEl.removeEventListener('pointerdown', markUserInteraction);
+      containerEl.removeEventListener('wheel', markUserInteraction);
+      containerEl.removeEventListener('touchstart', markUserInteraction);
       window.removeEventListener('resize', onResize);
       map.remove();
       mapInstanceRef.current = null;
@@ -912,11 +945,16 @@ export default function App() {
     });
   }, [filteredAnomalies]);
 
-  // Centrar mapa en Sumapaz
+  // Centrar mapa en la región acotada del Páramo de Sumapaz
   const handleRecenter = () => {
     if (mapInstanceRef.current) {
-      mapInstanceRef.current.flyTo([SUMAPAZ_BBOX.centerLat, SUMAPAZ_BBOX.centerLon], SUMAPAZ_BBOX.defaultZoom, {
-        duration: 1
+      const sumapazBounds = L.latLngBounds(
+        [SUMAPAZ_BBOX.south, SUMAPAZ_BBOX.west],
+        [SUMAPAZ_BBOX.north, SUMAPAZ_BBOX.east]
+      );
+      mapInstanceRef.current.flyToBounds(sumapazBounds, {
+        padding: [20, 20],
+        duration: 0.8
       });
     }
   };
