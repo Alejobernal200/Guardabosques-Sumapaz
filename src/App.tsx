@@ -1035,7 +1035,7 @@ export default function App() {
       {/* ===================================================================== */}
       {/* TOP NAVIGATION BAR: Contrato de 3 Zonas (Brand, Links/Filters, Actions) */}
       {/* ===================================================================== */}
-      <header className="flex flex-col md:flex-row md:items-center md:justify-between gap-2 md:gap-4 px-3 sm:px-5 py-2 sm:py-3 border-b border-slate-800/80 bg-slate-900/90 backdrop-blur-md z-30 shrink-0 pt-[max(0.6rem,env(safe-area-inset-top))]">
+      <header className="flex flex-col md:flex-row md:flex-wrap xl:flex-nowrap md:items-center md:justify-between gap-2 md:gap-x-4 md:gap-y-2 px-3 sm:px-5 py-2 sm:py-2.5 border-b border-slate-800/80 bg-slate-900/90 backdrop-blur-md z-30 shrink-0 pt-[max(0.6rem,env(safe-area-inset-top))]">
         
         {/* Fila Principal: Brand + Acciones Móviles */}
         <div className="flex items-center justify-between gap-2 w-full md:w-auto shrink-0">
@@ -1048,7 +1048,7 @@ export default function App() {
               <span className="text-sm sm:text-lg font-bold tracking-tight text-white whitespace-nowrap truncate">
                 Guardabosques Sumapaz
               </span>
-              <span className="text-xs text-slate-400 hidden xl:inline">
+              <span className="text-xs text-slate-400 hidden 2xl:inline">
                 · Teledetección Satelital NASA FIRMS
               </span>
             </div>
@@ -1136,19 +1136,20 @@ export default function App() {
         </div>
 
         {/* Zona 2: Selector Temporal Segmentado (12/24/36/72h) & Acciones Satelitales (Escritorio / Tablet) */}
-        <div className="hidden md:flex items-center gap-2 flex-wrap">
-          <div className="flex items-center gap-1 p-1 bg-slate-950/70 rounded-lg border border-slate-800">
-            <span className="text-xs text-slate-400 px-2 font-mono hidden lg:inline">Últimas:</span>
+        <div className="hidden md:flex items-center justify-between xl:justify-center gap-2 w-full xl:w-auto order-3 xl:order-2 pt-1.5 xl:pt-0 border-t xl:border-t-0 border-slate-800/70 shrink-0 flex-wrap">
+          <div className="flex items-center gap-1 p-1 bg-slate-950/80 rounded-lg border border-slate-700/80 shrink-0">
+            <Clock className="w-3.5 h-3.5 text-cyan-400 ml-1.5 shrink-0" />
+            <span className="text-[11px] text-slate-400 px-1 font-mono">Ventana:</span>
             {TIME_WINDOWS.map(val => {
               const active = hours === val;
               return (
                 <button
                   key={val}
                   onClick={() => handleChangeTimeWindow(val)}
-                  className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-all whitespace-nowrap ${
+                  className={`px-2.5 py-1 text-xs font-bold rounded-md transition-all whitespace-nowrap ${
                     active
                       ? 'bg-emerald-600 text-white shadow-sm'
-                      : 'text-slate-400 hover:text-slate-200'
+                      : 'text-slate-300 hover:text-white hover:bg-slate-800/80'
                   }`}
                 >
                   {val}h
@@ -1157,45 +1158,47 @@ export default function App() {
             })}
           </div>
 
-          {/* Botón de Actualizar Barrido Satelital */}
-          <button
-            onClick={handleRefreshSweep}
-            disabled={loading}
-            className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 transition-all shadow-sm active:scale-95 disabled:opacity-50"
-            title="Ejecutar nuevo barrido satelital y refrescar coordenadas dinámicas"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin text-cyan-400' : 'text-cyan-400'}`} />
-            <span className="hidden lg:inline">Actualizar Barrido</span>
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {/* Botón de Actualizar Barrido Satelital */}
+            <button
+              onClick={handleRefreshSweep}
+              disabled={loading}
+              className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 transition-all shadow-sm active:scale-95 disabled:opacity-50 whitespace-nowrap"
+              title="Ejecutar nuevo barrido satelital y refrescar coordenadas dinámicas"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin text-cyan-400' : 'text-cyan-400'}`} />
+              <span>Actualizar</span>
+            </button>
 
-          {/* Botón Destacado de Clave NASA FIRMS en Escritorio */}
-          <button
-            onClick={() => {
-              setKeyInput(nasaFirmsKey);
-              setKeyFeedback(null);
-              setShowNasaKeyModal(true);
-            }}
-            className={`flex items-center gap-2 px-3 py-1.5 text-xs font-bold rounded-lg border transition-all shadow-md active:scale-95 ${
-              nasaFirmsKey
-                ? 'bg-emerald-950/90 hover:bg-emerald-900 text-emerald-300 border-emerald-500 shadow-emerald-950/50'
-                : 'bg-gradient-to-r from-amber-500/25 via-emerald-500/20 to-cyan-500/25 hover:from-amber-500/35 hover:to-cyan-500/35 text-amber-300 border-amber-500/70 shadow-amber-950/40 ring-1 ring-amber-500/30'
-            }`}
-            title="Conectar clave API gratuita de NASA FIRMS para telemetría 100% en tiempo real"
-          >
-            <Satellite className={`w-4 h-4 shrink-0 ${nasaFirmsKey ? 'text-emerald-400' : 'text-amber-400 animate-pulse'}`} />
-            <span className="whitespace-nowrap">
-              {nasaFirmsKey ? 'NASA FIRMS (En Vivo)' : 'Conectar Clave API Gratuita NASA'}
-            </span>
-            {!nasaFirmsKey && (
-              <span className="px-1.5 py-0.5 bg-amber-400/20 text-amber-300 border border-amber-400/40 text-[10px] rounded uppercase font-mono font-bold hidden xl:inline">
-                Gratis
+            {/* Botón Destacado de Clave NASA FIRMS en Escritorio */}
+            <button
+              onClick={() => {
+                setKeyInput(nasaFirmsKey);
+                setKeyFeedback(null);
+                setShowNasaKeyModal(true);
+              }}
+              className={`flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-bold rounded-lg border transition-all shadow-md active:scale-95 whitespace-nowrap ${
+                nasaFirmsKey
+                  ? 'bg-emerald-950/90 hover:bg-emerald-900 text-emerald-300 border-emerald-500 shadow-emerald-950/50'
+                  : 'bg-gradient-to-r from-amber-500/25 via-emerald-500/20 to-cyan-500/25 hover:from-amber-500/35 hover:to-cyan-500/35 text-amber-300 border-amber-500/70 shadow-amber-950/40 ring-1 ring-amber-500/30'
+              }`}
+              title="Conectar clave API gratuita de NASA FIRMS para telemetría 100% en tiempo real"
+            >
+              <Satellite className={`w-3.5 h-3.5 shrink-0 ${nasaFirmsKey ? 'text-emerald-400' : 'text-amber-400 animate-pulse'}`} />
+              <span>
+                {nasaFirmsKey ? 'NASA En Vivo' : 'Clave API NASA'}
               </span>
-            )}
-          </button>
+              {!nasaFirmsKey && (
+                <span className="px-1.5 py-0.5 bg-amber-400/20 text-amber-300 border border-amber-400/40 text-[10px] rounded uppercase font-mono font-bold hidden 2xl:inline">
+                  Gratis
+                </span>
+              )}
+            </button>
+          </div>
         </div>
 
         {/* Zona 3: Botones de Acción Primaria (Escritorio / Tablet) */}
-        <div className="hidden md:flex items-center gap-2 shrink-0">
+        <div className="hidden md:flex items-center gap-2 shrink-0 order-2 xl:order-3">
           {!isInstalled && (
             <button
               onClick={handleInstallClick}
@@ -1203,7 +1206,7 @@ export default function App() {
               title="Instalar como aplicación nativa en tu dispositivo móvil Android o iPhone"
             >
               <Smartphone className="w-3.5 h-3.5" />
-              <span className="hidden xl:inline">Instalar App</span>
+              <span className="hidden 2xl:inline">Instalar App</span>
             </button>
           )}
 
@@ -1225,8 +1228,8 @@ export default function App() {
             title="Ver fundamentos científicos de la teledetección"
           >
             <BookOpen className="w-3.5 h-3.5 text-cyan-400" />
-            <span className="hidden xl:inline">Divulgación Científica</span>
-            <span className="xl:hidden">Física</span>
+            <span className="hidden 2xl:inline">Divulgación Científica</span>
+            <span className="2xl:hidden">Física</span>
           </button>
 
           <button
@@ -1479,6 +1482,32 @@ export default function App() {
                       <span className={`w-1.5 h-1.5 rounded-full ${nasaFirmsKey ? 'bg-emerald-400 animate-pulse' : 'bg-cyan-400'}`} />
                       {nasaFirmsKey ? 'NASA En Vivo' : 'Dinámico Hoy'}
                     </span>
+                  </div>
+                </div>
+
+                {/* Selector rápido de Ventana Temporal (12 / 24 / 36 / 72 horas) */}
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[10px] text-slate-400 font-semibold uppercase tracking-wider">
+                    <span className="flex items-center gap-1">
+                      <Clock className="w-3 h-3 text-cyan-400" />
+                      Ventana de Registro
+                    </span>
+                    <span className="font-mono text-cyan-300">Últimas {hours}h</span>
+                  </div>
+                  <div className="grid grid-cols-4 gap-1">
+                    {TIME_WINDOWS.map(opt => (
+                      <button
+                        key={opt}
+                        onClick={() => handleChangeTimeWindow(opt)}
+                        className={`py-1 px-1.5 rounded text-[11px] font-bold border transition-all ${
+                          hours === opt
+                            ? 'bg-emerald-600 text-white border-emerald-500 shadow-sm'
+                            : 'bg-slate-950 text-slate-400 border-slate-800 hover:text-slate-200'
+                        }`}
+                      >
+                        {opt}h
+                      </button>
+                    ))}
                   </div>
                 </div>
 
